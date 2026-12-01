@@ -98,7 +98,7 @@ num-traits = "0.2.19"
 vfbreader = { version = "0.1.7", optional = true }
 skrifa = { workspace = true, optional = true }
 icu_properties = { version = "=2.1", optional = true }
-sr-aef = { version = "0.1.2", path = "../sr-aef" }
+sr-aef = { version = "0.1.3", path = "../sr-aef" }
 itertools = "0.14.0"
 unicode-normalization = "0.1.25"
 reactive_stores = { version = "0.4.3", optional = true }
