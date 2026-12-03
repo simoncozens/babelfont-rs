@@ -142,7 +142,20 @@ pub(crate) fn merge_kerning(
         &font2.second_kern_groups,
         glyphset_filter,
     );
+    let sparsity: HashMap<_, bool> = font1
+        .masters
+        .iter()
+        .map(|m| (m.id.clone(), m.is_sparse(font1)))
+        .collect();
     for (master, strategy) in font1.masters.iter_mut().zip(strategies.iter()) {
+        // Don't kern sparse masters
+        if sparsity.get(&master.id).copied().unwrap_or(false) {
+            log::debug!(
+                "Skipping sparse master '{}'",
+                master.name.get_default().unwrap_or(&master.id)
+            );
+            continue;
+        }
         log::debug!(
             "Merging kerning for master '{}', strategy: {}",
             master.name.get_default().unwrap_or(&master.id),
