@@ -24,6 +24,18 @@ pub const FORMAT_KEY: &str = "norad.designspace.format";
 pub const FILENAME_KEY: &str = "norad.designspace.filename";
 /// Key to store the master style name in the master's format_specific
 pub const STYLENAME_KEY: &str = "norad.designspace.style";
+/// Key to store the designspace source name in the master's format_specific
+///
+/// The master's own name is the source UFO's style name (see `load_master`),
+/// but the designspace `name` attribute is usually "<family> <style>". Keeping
+/// the original here lets us write it back unchanged.
+pub const SOURCE_NAME_KEY: &str = "norad.designspace.source.name";
+/// Key to store the designspace instance name in the instance's format_specific
+///
+/// An instance's own name is the designspace instance's style name (see
+/// `load_instances`); the original `name` attribute is kept here so that it
+/// can be written back unchanged.
+pub const INSTANCE_NAME_KEY: &str = "norad.designspace.instance.name";
 /// Key to store a variable font's axis subsets in the instance's format_specific
 ///
 /// The values are in user space coordinates, as they are in the designspace file.
@@ -115,17 +127,22 @@ pub(crate) fn load_instances(
         if let Some(stylemapstylename) = &instance.stylemapstylename {
             custom_names.typographic_subfamily = stylemapstylename.into(); // ???
         }
+        let designspace_name = instance
+            .name
+            .as_ref()
+            .unwrap_or(&"Unnamed instance".to_string())
+            .clone();
+        // glyphsLib names an instance after the instance's style name, not the
+        // designspace `name` attribute (which usually includes the family
+        // name). See glyphsLib's `to_glyphs_instances`.
+        let name = instance
+            .stylename
+            .as_deref()
+            .filter(|stylename| !stylename.is_empty())
+            .unwrap_or(&designspace_name);
         let mut inst = Instance {
-            id: instance
-                .name
-                .as_ref()
-                .unwrap_or(&"Unnamed instance".to_string())
-                .clone(),
-            name: instance
-                .name
-                .as_ref()
-                .unwrap_or(&"Unnamed instance".to_string())
-                .into(),
+            id: designspace_name.clone(),
+            name: name.into(),
             location: DesignLocation::from(
                 instance
                     .location
@@ -146,6 +163,12 @@ pub(crate) fn load_instances(
             linked_style: None,
             // We should also stash the file name
         };
+        if designspace_name != name {
+            inst.format_specific.insert(
+                INSTANCE_NAME_KEY.to_string(),
+                serde_json::Value::String(designspace_name),
+            );
+        }
         if let Some(filename) = &instance.filename {
             inst.format_specific.insert(
                 FILENAME_KEY.to_string(),
@@ -226,11 +249,48 @@ fn load_master(
     let required_layer = &source.layer;
     let uuid = Uuid::new_v4().to_string();
 
-    let mut master = Master::new(
-        source.name.as_ref().unwrap_or(&source.filename),
-        uuid,
-        location,
-    );
+    let relative_path_to_master = if let Some(r) = relative {
+        r.join(source.filename.clone())
+    } else {
+        source.filename.clone().into()
+    };
+
+    let source_font = norad::Font::load(relative_path_to_master)?;
+    let info = &source_font.font_info;
+
+    // glyphsLib names a master after the source UFO's style name, not the
+    // designspace source's `name` (which conventionally is
+    // "<family> <style>"). See glyphsLib's `to_glyphs_master_names`.
+    let master_name = if required_layer.is_some() {
+        // Sparse layer sources become masters of their own here. The UFO's
+        // style name is shared with the parent master, so keep the designspace
+        // name to tell them apart.
+        source.name.as_ref().unwrap_or(&source.filename).clone()
+    } else {
+        let style_name = info.style_name.as_deref().filter(|name| !name.is_empty());
+        if let (Some(from_ufo), Some(from_designspace)) = (style_name, source.stylename.as_deref())
+        {
+            if from_ufo != from_designspace {
+                // glyphsLib warns in this situation too, and uses the UFO.
+                log::warn!(
+                    "The styleName is different between the UFO and the designspace source: \
+                     source {}: {}, UFO: {}; the UFO name will be used.",
+                    source.filename,
+                    from_designspace,
+                    from_ufo
+                );
+            }
+        }
+        style_name.unwrap_or("Regular").to_string()
+    };
+
+    let mut master = Master::new(master_name, uuid, location);
+    if let Some(name) = &source.name {
+        master.format_specific.insert(
+            SOURCE_NAME_KEY.to_string(),
+            serde_json::Value::String(name.clone()),
+        );
+    }
     // Stash master style name
     if let Some(stylename) = &source.stylename {
         master.format_specific.insert(
@@ -242,15 +302,6 @@ fn load_master(
         FILENAME_KEY.to_string(),
         serde_json::Value::String(source.filename.clone()),
     );
-
-    let relative_path_to_master = if let Some(r) = relative {
-        r.join(source.filename.clone())
-    } else {
-        source.filename.clone().into()
-    };
-
-    let source_font = norad::Font::load(relative_path_to_master)?;
-    let info = &source_font.font_info;
     load_master_info(&mut master, info);
     load_kerning(&mut master, &source_font.kerning);
     let ufo_layer = if let Some(source_layer) = required_layer {
@@ -463,7 +514,14 @@ pub(crate) fn to_norad_instance(
     norad::designspace::Instance {
         familyname: name_to_option_string(&instance.custom_names.family_name),
         stylename: name_to_option_string(&instance.custom_names.preferred_subfamily_name),
-        name: name_to_option_string(&instance.name),
+        // The instance's own name is its style name; the designspace source
+        // name is kept separately so it can be written back unchanged.
+        name: instance
+            .format_specific
+            .get(INSTANCE_NAME_KEY)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| name_to_option_string(&instance.name)),
         filename: instance
             .format_specific
             .get(FILENAME_KEY)
@@ -584,7 +642,14 @@ fn to_source(
             .get(STYLENAME_KEY)
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
-        name: master.name.get_default().map(|x| x.to_string()),
+        // The master is named after its style, but the designspace source name
+        // is usually "<family> <style>"; write the original back if we have it.
+        name: master
+            .format_specific
+            .get(SOURCE_NAME_KEY)
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| master.name.get_default().map(|x| x.to_string())),
         // We know we have one
         filename: filename.to_string(),
         location,
@@ -645,6 +710,43 @@ mod tests {
             let font2 = norad::Font::load(relative_path_to_master2).unwrap();
             ufo_semantic_test(&font1, &font2, ix == index_of_default);
         }
+    }
+
+    #[test]
+    fn test_master_names_are_ufo_style_names() {
+        // Designspace source names include the family name ("Ibarra Real Nova
+        // Bold"); glyphsLib names the master after the UFO's style name.
+        let font = crate::load("resources/IbarraRealNova.designspace").unwrap();
+        let names: Vec<_> = font
+            .masters
+            .iter()
+            .map(|m| m.name.get_default().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["Regular", "Bold", "Italic", "Bold Italic"]);
+    }
+
+    #[test]
+    fn test_instance_names_are_style_names() {
+        // Likewise, an instance is named after the designspace instance's
+        // style name, not its (family-qualified) `name` attribute.
+        let font = crate::load("resources/IbarraRealNova.designspace").unwrap();
+        let names: Vec<_> = font
+            .instances
+            .iter()
+            .filter(|instance| !instance.variable)
+            .map(|instance| instance.name.get_default().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Regular",
+                "SemiBold",
+                "Bold",
+                "Italic",
+                "SemiBold Italic",
+                "Bold Italic"
+            ]
+        );
     }
 
     #[test]
