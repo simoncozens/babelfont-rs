@@ -83,9 +83,14 @@ impl Master {
         }
     }
 
-    /// Check if this master is sparse in the given font (i.e., if any glyphs lack a layer for this master)
+    /// Check if this master is sparse in the given font (i.e., if any exported
+    /// glyphs lack a layer for this master)
+    ///
+    /// Unexported glyphs are ignored: they are not compiled, so a missing layer
+    /// for one of them does not stop the master taking part in interpolation or
+    /// holding kerning.
     pub fn is_sparse(&self, font: &crate::Font) -> bool {
-        for glyph in font.glyphs.iter() {
+        for glyph in font.glyphs.iter().filter(|glyph| glyph.exported) {
             let has_layer = glyph
                 .layers
                 .iter()
@@ -143,5 +148,59 @@ mod fontra {
                 custom_data: HashMap::new(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::{Font, Glyph, Layer};
+
+    fn font_with_one_master() -> (Font, Master) {
+        let mut font = Font::default();
+        let master = Master::new("Regular", "master0", DesignLocation::new());
+        font.masters.push(master.clone());
+        (font, master)
+    }
+
+    fn glyph_with_default_layer(name: &str, exported: bool) -> Glyph {
+        let mut layer = Layer::new(500.0);
+        layer.master = LayerType::DefaultForMaster("master0".into());
+        Glyph {
+            name: name.into(),
+            layers: vec![layer],
+            exported,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unexported_glyphs_do_not_make_a_master_sparse() {
+        let (mut font, master) = font_with_one_master();
+        font.glyphs
+            .push(glyph_with_default_layer("A", /* exported */ true));
+        // An unexported glyph which exists only to be referenced by layout
+        // does not need a layer in every master.
+        font.glyphs.push(Glyph {
+            name: "hidden".into(),
+            exported: false,
+            ..Default::default()
+        });
+        assert!(!master.is_sparse(&font));
+    }
+
+    #[test]
+    fn exported_glyph_without_a_layer_makes_a_master_sparse() {
+        let (mut font, master) = font_with_one_master();
+        font.glyphs
+            .push(glyph_with_default_layer("A", /* exported */ true));
+        font.glyphs.push(Glyph {
+            name: "B".into(),
+            exported: true,
+            ..Default::default()
+        });
+        assert!(master.is_sparse(&font));
     }
 }
