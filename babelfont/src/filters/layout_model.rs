@@ -602,10 +602,14 @@ impl Layout {
                 info.gpos && (self.feature_refs.contains_key(*name) || name.ends_with("#generated"))
             })
             .collect();
+        // at one index: lookups generated at an earlier marker (kern's, which
+        // shares the index of the lookup after it), then the moved ones,
+        // generated at the marker that takes their place, then the lookup
         let position = |name: &SmolStr, info: &LookupInfo| -> (usize, usize) {
             match moved.get(name) {
-                Some(p) => (*p, 0),
-                None => (info.index, 1),
+                Some(p) => (*p, 1),
+                None if name.ends_with("#generated") => (info.index, 0),
+                None => (info.index, 2),
             }
         };
         for (a, ai) in &referenced {
@@ -778,6 +782,11 @@ pub(crate) fn dist_script(script: &str) -> bool {
         || USE_SCRIPTS.contains(&script)
         || script == "Khmr"
         || script == "Mymr"
+}
+
+/// Scripts whose mark attachment fontc puts in `abvm` and `blwm`
+pub(crate) fn abvm_script(script: &str) -> bool {
+    INDIC_SCRIPTS.contains(&script) || USE_SCRIPTS.contains(&script) || script == "Khmr"
 }
 
 /// Whether text of a script runs right to left, as fontc has it
@@ -960,6 +969,11 @@ pub(crate) mod unicode {
                 }
             })
             .collect()
+    }
+
+    /// A codepoint's script
+    pub(crate) fn script(cp: u32) -> Option<SmolStr> {
+        short_name(ScriptWithExtensions::new().get_script_val32(cp))
     }
 
     /// Left to right (true) or right to left (false), for strong characters
